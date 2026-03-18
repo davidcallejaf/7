@@ -10,6 +10,7 @@ from facebook_business.adobjects.adaccount import AdAccount
 META_TOKEN    = st.secrets["META_TOKEN"]
 AD_ACCOUNT_ID = st.secrets["AD_ACCOUNT_ID"]
 ANTHROPIC_KEY = st.secrets["ANTHROPIC_KEY"]
+IG_USER_ID    = st.secrets.get("IG_USER_ID", "")
 GRAPH_BASE    = "https://graph.facebook.com/v19.0"
 
 # ── Page config ───────────────────────────────────────────────────────────────
@@ -51,10 +52,13 @@ with st.sidebar:
     st.markdown("---")
     st.subheader("Instagram Options")
     reels_limit = st.slider("Reels to analyze", 10, 50, 25)
+    manual_ig_id = st.text_input("IG User ID", value=IG_USER_ID, placeholder="17841XXXXXXXXX",
+                                  help="Your Instagram Business Account ID")
 
     st.markdown("---")
-    run_ads = st.button("Analyze Ads", type="primary", use_container_width=True)
-    run_ig  = st.button("Analyze Instagram", type="primary", use_container_width=True)
+    run_ads   = st.button("Analyze Ads", type="primary", use_container_width=True)
+    run_ig    = st.button("Analyze Instagram", type="primary", use_container_width=True)
+    debug_ig  = st.button("Debug IG Connection", use_container_width=True)
 
 # ── Tabs ──────────────────────────────────────────────────────────────────────
 st.title("the7student Dashboard")
@@ -178,18 +182,34 @@ def graph(endpoint, params=None):
     r.raise_for_status()
     return r.json()
 
-def get_ig_user_id():
-    """Get Instagram Business Account ID via connected Facebook Page."""
-    pages = graph("me/accounts")
-    if not pages.get("data"):
-        raise ValueError("No Facebook Pages found. Make sure your token has pages_read_engagement permission.")
-    page = pages["data"][0]
-    page_id = page["id"]
-    ig_data = graph(f"{page_id}", {"fields": "instagram_business_account"})
-    ig = ig_data.get("instagram_business_account")
-    if not ig:
-        raise ValueError("No Instagram Business Account linked to your Facebook Page.")
-    return ig["id"]
+def get_ig_user_id(manual_ig_id=None):
+    """Get Instagram Business Account ID, trying multiple methods."""
+    if manual_ig_id:
+        return manual_ig_id
+
+    # Method 1: via Facebook Pages
+    try:
+        pages = graph("me/accounts", {"fields": "id,name,instagram_business_account"})
+        for page in pages.get("data", []):
+            ig = page.get("instagram_business_account")
+            if ig:
+                return ig["id"]
+    except Exception:
+        pass
+
+    # Method 2: directly on the user token
+    try:
+        me = graph("me", {"fields": "instagram_business_account"})
+        ig = me.get("instagram_business_account")
+        if ig:
+            return ig["id"]
+    except Exception:
+        pass
+
+    raise ValueError(
+        "Could not find your Instagram Business Account automatically. "
+        "Please enter your IG User ID manually in the sidebar."
+    )
 
 def get_ig_account_info(ig_id):
     return graph(ig_id, {"fields": "username,followers_count,media_count,biography,profile_picture_url"})
@@ -339,12 +359,28 @@ with tab_ads:
 # TAB 2: INSTAGRAM ANALYTICS
 # ═════════════════════════════════════════════════════════════════════════════
 with tab_ig:
+    if debug_ig:
+        st.subheader("IG Debug Info")
+        try:
+            pages = graph("me/accounts", {"fields": "id,name,instagram_business_account"})
+            st.write("**Pages returned by token:**")
+            st.json(pages)
+        except Exception as e:
+            st.error(f"me/accounts failed: {e}")
+        try:
+            me = graph("me", {"fields": "id,name,instagram_business_account"})
+            st.write("**me endpoint:**")
+            st.json(me)
+        except Exception as e:
+            st.error(f"me failed: {e}")
+        st.stop()
+
     if not run_ig:
         st.info("Select your options in the sidebar and click **Analyze Instagram**.")
     else:
         with st.spinner("Connecting to Instagram..."):
             try:
-                ig_id = get_ig_user_id()
+                ig_id = get_ig_user_id(manual_ig_id or None)
                 info  = get_ig_account_info(ig_id)
             except Exception as e:
                 st.error(f"Instagram API error: {e}")
